@@ -1,0 +1,37 @@
+# Environments & Secrets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Python / Backend
+backend/.venv/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Node / Next.js
+frontend/node_modules/
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+*.tsbuildinfo
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Official PDFs & generated media assets (lightweight code-only repo)
+backend/data/
+backend/media/
+media/
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
