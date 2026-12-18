@@ -22,15 +22,16 @@ frontend/out/
 frontend/build/
 *.tsbuildinfo
 
-# Local SQLite databases
+# Local SQLite databases (keep pre-seeded backend/gate_arena.db for cloud Docker builds)
 *.db
+!backend/gate_arena.db
 *.sqlite
 *.sqlite3
 
-# Official PDFs & generated media assets (lightweight code-only repo)
+# Official raw PDFs & root media (keep backend/media/ for deployed diagram assets)
 backend/data/
-backend/media/
 media/
+!backend/media/
 
 # OS & Editor artifacts
 .DS_Store

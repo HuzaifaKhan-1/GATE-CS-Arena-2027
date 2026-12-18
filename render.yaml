@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: gate-cs-arena-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: ALLOW_DEV_AUTH
+        value: "true"
+      - key: LOCAL_JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN_REGEX
+        value: ^https://.*\.vercel\.app$
