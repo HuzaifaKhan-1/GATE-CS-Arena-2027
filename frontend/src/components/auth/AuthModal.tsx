@@ -40,7 +40,11 @@ export function AuthModal({ open, onClose, onSuccess }: AuthModalProps) {
         setInfo(res.message);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed");
+      const msg = err instanceof Error ? err.message : "Authentication failed";
+      if (mode === "login" && msg.includes("No password is set")) {
+        setMode("register");
+      }
+      setError(msg);
     } finally {
       setSubmitting(false);
     }

@@ -40,7 +40,18 @@ def register(payload: UserRegister, db: Session = Depends(get_db)):
     email = normalize_email(payload.email)
     existing = db.query(User).filter(func.lower(User.email) == email).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Email is already registered. Please sign in instead.")
+        if existing.password_hash:
+            raise HTTPException(status_code=400, detail="Email is already registered. Please sign in instead.")
+        # Claim an existing passwordless account (e.g. migrated or external-auth provisioned) without losing progress
+        existing.email = email
+        existing.password_hash = hash_password(payload.password)
+        if payload.full_name.strip():
+            existing.full_name = payload.full_name.strip()
+        db.commit()
+        db.refresh(existing)
+        token = create_access_token(existing.id, existing.email)
+        return TokenOut(access_token=token, user=UserOut.model_validate(existing))
+
     user = User(
         email=email,
         password_hash=hash_password(payload.password),
@@ -63,7 +74,7 @@ def login(payload: UserLogin, db: Session = Depends(get_db)):
     if not user.password_hash:
         raise HTTPException(
             status_code=401,
-            detail="This account uses external auth or has no local password set.",
+            detail="No password is set for this email yet. Switch to 'Create Account' with this email to set a password and keep your progress.",
         )
     if not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Invalid email or password.")

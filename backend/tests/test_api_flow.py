@@ -166,3 +166,38 @@ def test_email_progress_persists_across_relogin():
         os_lec_re = next(l for l in lecs_re["lectures"] if l["subject_code"] == "OS")
         assert os_lec_re["status"] == "completed"
         assert os_lec_re["unlocked_test_unlocked"] is True
+
+        # Verify claiming a passwordless account preserves its existing progress
+        from app.core.database import SessionLocal
+        from app.models.models import User, UserTopicProgress
+
+        db = SessionLocal()
+        try:
+            legacy = User(email="legacy.user@example.com", full_name="Legacy User", password_hash=None)
+            db.add(legacy)
+            db.flush()
+            db.add(UserTopicProgress(user_id=legacy.id, topic_id=topic_id, concept_revised=True))
+            db.commit()
+        finally:
+            db.close()
+
+        login_legacy = client.post(
+            "/api/v1/auth/login",
+            json={"email": "legacy.user@example.com", "password": "newpassword123"},
+        )
+        assert login_legacy.status_code == 401
+        assert "Create Account" in login_legacy.json()["detail"]
+
+        claim = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "legacy.user@example.com",
+                "password": "newpassword123",
+                "full_name": "Legacy User",
+                "target_year": 2027,
+            },
+        )
+        assert claim.status_code == 201
+        h_claim = {"Authorization": f"Bearer {claim.json()['access_token']}"}
+        syl_claim = client.get("/api/v1/syllabus", headers=h_claim).json()
+        assert syl_claim["completed_steps"] == 1

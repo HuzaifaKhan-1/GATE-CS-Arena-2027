@@ -89,7 +89,11 @@ export default function SettingsPage() {
       setStatusMsg(res.message);
       setPassword("");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Authentication failed");
+      const msg = err instanceof Error ? err.message : "Authentication failed";
+      if (authMode === "login" && msg.includes("No password is set")) {
+        setAuthMode("register");
+      }
+      setErrorMsg(msg);
     }
   };
 
