@@ -20,10 +20,8 @@ import { cn, formatAnswerDisplay } from "@/lib/utils";
 import { MathText } from "@/components/math/MathText";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input, Select } from "@/components/ui/primitives";
 
-function PYQPracticeContent() {
+function PYQPracticeContent({ initialSubject }: { initialSubject: string }) {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const initialSubject = searchParams.get("subject_id") || "";
 
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [years, setYears] = useState<number[]>([]);
@@ -65,8 +63,8 @@ function PYQPracticeContent() {
     });
   }, []);
 
-  const fetchQuestions = async () => {
-    setLoading(true);
+  useEffect(() => {
+    let cancelled = false;
     const params = new URLSearchParams();
     if (subjectId) params.set("subject_id", subjectId);
     if (topicId) params.set("topic_id", topicId);
@@ -77,17 +75,22 @@ function PYQPracticeContent() {
     if (bookmarkedOnly) params.set("bookmarked_only", "true");
     params.set("limit", "60");
 
-    try {
-      const qs = await api.get<PYQQuestion[]>(`/pyqs?${params.toString()}`);
-      setQuestions(qs);
-    } finally {
-      setLoading(false);
-    }
-  };
+    api
+      .get<PYQQuestion[]>(`/pyqs?${params.toString()}`)
+      .then((qs) => {
+        if (!cancelled) {
+          setQuestions(qs);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
 
-  useEffect(() => {
-    void fetchQuestions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      cancelled = true;
+    };
   }, [subjectId, topicId, examYear, qType, marks, attemptStatus, bookmarkedOnly]);
 
   const selectedSubject = subjects.find((s) => String(s.id) === subjectId);
@@ -181,11 +184,17 @@ function PYQPracticeContent() {
           <Select
             value={subjectId}
             onChange={(e) => {
-              setSubjectId(e.target.value);
+              const nextVal = e.target.value;
+              setLoading(true);
+              setSubjectId(nextVal);
               setTopicId("");
+              router.replace(nextVal ? `/pyqs?subject_id=${nextVal}` : "/pyqs", { scroll: false });
             }}
           >
             <option value="">All Subjects</option>
+            {subjectId && !subjects.some((s) => String(s.id) === subjectId) && (
+              <option value={subjectId}>Loading subject...</option>
+            )}
             {subjects.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
@@ -516,10 +525,16 @@ function PYQPracticeContent() {
   );
 }
 
+function PYQPracticeWithParams() {
+  const searchParams = useSearchParams();
+  const subjectParam = searchParams.get("subject_id") || "";
+  return <PYQPracticeContent key={subjectParam || "all"} initialSubject={subjectParam} />;
+}
+
 export default function PYQPracticePage() {
   return (
     <React.Suspense fallback={<div className="h-96 rounded-xl bg-slate-200 animate-pulse" />}>
-      <PYQPracticeContent />
+      <PYQPracticeWithParams />
     </React.Suspense>
   );
 }

@@ -214,6 +214,7 @@ export default function OverviewPage() {
                 <Link
                   key={s.subject_id}
                   href={`/pyqs?subject_id=${s.subject_id}`}
+                  prefetch={false}
                   className="group rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-white hover:border-indigo-300 p-3.5 transition-all space-y-2"
                 >
                   <div className="flex items-center justify-between gap-2">
