@@ -40,3 +40,12 @@ cd backend
 cd frontend
 npm run build
 ```
+
+## Production Persistence (Render + Vercel)
+
+Render's free Docker runtime has an ephemeral filesystem, so leaving `DATABASE_URL` unset causes SQLite (`gate_arena.db`) to reset whenever the container sleeps or redeploys.
+
+To persist all user accounts and progress forever across sign-ins and deployments:
+1. Create a free PostgreSQL database (e.g. Supabase or Neon) and copy its connection string (`postgresql://...`).
+2. In your Render service (`gate-cs-arena-api`) Environment Variables, set `DATABASE_URL` to that PostgreSQL URL (and keep `LOCAL_JWT_SECRET` set to a constant secret).
+3. On first boot against a fresh PostgreSQL database, the backend automatically initializes all tables and bootstraps the 715+ official PYQs, syllabus topics, and lecture mappings from `backend/gate_arena.db`.

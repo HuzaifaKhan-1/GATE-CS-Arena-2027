@@ -11,6 +11,8 @@ services:
         value: production
       - key: ALLOW_DEV_AUTH
         value: "true"
+      - key: DATABASE_URL
+        sync: false
       - key: LOCAL_JWT_SECRET
         generateValue: true
       - key: CORS_ORIGIN_REGEX

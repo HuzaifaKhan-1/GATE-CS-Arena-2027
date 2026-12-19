@@ -98,3 +98,71 @@ def test_full_gate_preparation_workflow():
         assert ana_data["pyqs_attempted"] >= 1
         assert ana_data["subject_tests_completed"] >= 1
         assert ana_data["total_pyqs_in_bank"] >= 130
+
+
+def test_email_progress_persists_across_relogin():
+    with TestClient(app) as client:
+        # Register with mixed-case email
+        reg = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "Aspirant.One@Example.COM",
+                "password": "securepassword123",
+                "full_name": "Aspirant One",
+                "target_year": 2027,
+            },
+        )
+        assert reg.status_code == 201
+        token1 = reg.json()["access_token"]
+        assert reg.json()["user"]["email"] == "aspirant.one@example.com"
+        h1 = {"Authorization": f"Bearer {token1}"}
+
+        # Save syllabus, video, and profile progress under Aspirant One
+        syl = client.get("/api/v1/syllabus", headers=h1).json()
+        topic_id = syl["subjects"][0]["topics"][0]["id"]
+        client.patch(
+            f"/api/v1/syllabus/topics/{topic_id}",
+            json={"concept_revised": True, "pyqs_completed": True},
+            headers=h1,
+        )
+
+        lecs = client.get("/api/v1/lectures", headers=h1).json()
+        os_lec = next(l for l in lecs["lectures"] if l["subject_code"] == "OS")
+        client.patch(
+            f"/api/v1/lectures/{os_lec['id']}/progress",
+            json={"mark_completed": True},
+            headers=h1,
+        )
+
+        # Register a second separate user and verify isolation
+        reg2 = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": "aspirant.two@example.com",
+                "password": "securepassword123",
+                "full_name": "Aspirant Two",
+                "target_year": 2027,
+            },
+        )
+        assert reg2.status_code == 201
+        h2 = {"Authorization": f"Bearer {reg2.json()['access_token']}"}
+        syl2 = client.get("/api/v1/syllabus", headers=h2).json()
+        assert syl2["completed_steps"] == 0
+        lecs2 = client.get("/api/v1/lectures", headers=h2).json()
+        os_lec2 = next(l for l in lecs2["lectures"] if l["subject_code"] == "OS")
+        assert os_lec2["status"] == "not_started"
+
+        # Sign back in with the same email (different casing) and verify all progress persists
+        relogin = client.post(
+            "/api/v1/auth/login",
+            json={"email": "aspirant.one@example.com", "password": "securepassword123"},
+        )
+        assert relogin.status_code == 200
+        h1_relogin = {"Authorization": f"Bearer {relogin.json()['access_token']}"}
+
+        syl_re = client.get("/api/v1/syllabus", headers=h1_relogin).json()
+        assert syl_re["completed_steps"] == 2
+        lecs_re = client.get("/api/v1/lectures", headers=h1_relogin).json()
+        os_lec_re = next(l for l in lecs_re["lectures"] if l["subject_code"] == "OS")
+        assert os_lec_re["status"] == "completed"
+        assert os_lec_re["unlocked_test_unlocked"] is True

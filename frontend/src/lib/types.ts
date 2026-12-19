@@ -7,6 +7,14 @@ export interface User {
   created_at: string;
 }
 
+export interface AuthConfig {
+  supabase_configured: boolean;
+  allow_dev_auth: boolean;
+  supabase_url?: string | null;
+  database_persistent?: boolean;
+  app_env?: string;
+}
+
 export interface SyllabusTopic {
   id: number;
   subject_id: number;

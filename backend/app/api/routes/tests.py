@@ -87,7 +87,7 @@ def list_tests(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    query = db.query(Test)
+    query = db.query(Test).filter((Test.created_by == current_user.id) | (Test.created_by.is_(None)))
     if test_type:
         query = query.filter(Test.test_type == test_type)
     else:

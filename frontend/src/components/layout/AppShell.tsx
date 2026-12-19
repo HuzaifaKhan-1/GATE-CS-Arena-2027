@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -11,13 +11,20 @@ import {
   Cpu,
   FileText,
   Home,
+  LogIn,
+  LogOut,
   Menu,
   NotebookPen,
   PlaySquare,
   Settings,
+  UserCheck,
   X,
 } from "lucide-react";
+import { AUTH_CHANGED_EVENT, api, getAuthToken } from "@/lib/api";
+import { signOutSession } from "@/lib/auth";
+import { User } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { AuthModal } from "@/components/auth/AuthModal";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: Home },
@@ -34,6 +41,51 @@ const NAV_ITEMS = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [hasToken, setHasToken] = useState(false);
+
+  const loadAccountState = useCallback(async () => {
+    const tokenPresent = Boolean(getAuthToken());
+    if (!tokenPresent) {
+      await Promise.resolve();
+      setHasToken(false);
+      setCurrentUser(null);
+      return;
+    }
+    try {
+      const me = await api.get<User>("/auth/me");
+      setHasToken(Boolean(getAuthToken()));
+      setCurrentUser(me);
+    } catch {
+      setHasToken(Boolean(getAuthToken()));
+      setCurrentUser(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const syncAccount = async () => {
+      if (!active) return;
+      await loadAccountState();
+    };
+    void Promise.resolve().then(syncAccount);
+    const handler = () => {
+      void loadAccountState();
+    };
+    window.addEventListener(AUTH_CHANGED_EVENT, handler);
+    return () => {
+      active = false;
+      window.removeEventListener(AUTH_CHANGED_EVENT, handler);
+    };
+  }, [loadAccountState]);
+
+  const handleSignOut = async () => {
+    await signOutSession();
+    setHasToken(false);
+    setCurrentUser(null);
+    window.location.reload();
+  };
 
   const isCbtExam = pathname?.startsWith("/test/") && !pathname?.startsWith("/test/result/");
 
@@ -113,7 +165,56 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-200">
+        <div className="p-4 border-t border-slate-200 space-y-3">
+          {hasToken && currentUser ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800 truncate">
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="truncate">{currentUser.full_name}</span>
+                </div>
+                <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 shrink-0">
+                  Synced
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-emerald-700 truncate" title={currentUser.email}>
+                {currentUser.email}
+              </div>
+              <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="text-[11px] font-medium text-indigo-700 hover:underline cursor-pointer"
+                >
+                  Switch
+                </button>
+                <span className="text-slate-300">•</span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-rose-700 cursor-pointer"
+                >
+                  <LogOut className="w-3 h-3" /> Sign Out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/80 p-3 space-y-2">
+              <div className="text-xs font-semibold text-amber-900">Guest Session</div>
+              <p className="text-[11px] text-amber-800 leading-snug">
+                Sign in with your email so your progress stays saved across sessions.
+              </p>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-md bg-indigo-600 text-white text-xs font-medium hover:bg-indigo-700 transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In with Email
+              </button>
+            </div>
+          )}
+
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-1.5">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-800">
               <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
@@ -130,6 +231,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <main className="flex-1 min-w-0 pt-14 lg:pt-0">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7">{children}</div>
       </main>
+
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={() => void loadAccountState()}
+      />
     </div>
   );
 }

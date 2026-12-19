@@ -1,4 +1,6 @@
+import json
 import re
+import sqlite3
 from pathlib import Path
 from typing import Dict, List
 from sqlalchemy.orm import Session
@@ -616,6 +618,108 @@ def _ensure_lecture_unlock_tests(db: Session, subjects_by_code: Dict[str, Subjec
     db.commit()
 
 
+def _bootstrap_pyqs_from_bundled_db(db: Session, subjects_by_code: Dict[str, Subject]) -> None:
+    """
+    When running against a fresh external database (e.g. PostgreSQL on Render/Supabase)
+    without raw PDFs present in the container, seed the 715+ verified PYQs and official keys
+    from the bundled pre-extracted SQLite catalog.
+    """
+    if db.query(PYQQuestion).count() > 0:
+        return
+
+    bundled_path = Path(__file__).resolve().parent.parent.parent / "gate_arena.db"
+    if not bundled_path.exists():
+        return
+
+    bind_url = str(db.get_bind().url) if db.get_bind() is not None else ""
+    if bind_url.startswith("sqlite") and bundled_path.name in bind_url:
+        return
+
+    conn = sqlite3.connect(str(bundled_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        src_subjects = {r["id"]: r["code"] for r in conn.execute("SELECT id, code FROM subjects").fetchall()}
+        src_topics = {
+            r["id"]: (src_subjects.get(r["subject_id"]), r["slug"])
+            for r in conn.execute("SELECT id, subject_id, slug FROM syllabus_topics").fetchall()
+        }
+
+        target_topics: Dict[tuple, int] = {}
+        for t in db.query(SyllabusTopic).all():
+            subj_code = next((c for c, s in subjects_by_code.items() if s.id == t.subject_id), None)
+            if subj_code:
+                target_topics[(subj_code, t.slug)] = t.id
+
+        target_sources = {
+            (s.exam_year, s.paper_set): s.id
+            for s in db.query(PYQSource).all()
+        }
+
+        q_id_map: Dict[int, int] = {}
+        rows = conn.execute("SELECT * FROM pyq_questions ORDER BY id ASC").fetchall()
+        for r in rows:
+            s_code = src_subjects.get(r["subject_id"])
+            target_subj = subjects_by_code.get(s_code) if s_code else None
+            if not target_subj:
+                continue
+
+            t_key = src_topics.get(r["topic_id"]) if r["topic_id"] else None
+            target_topic_id = target_topics.get(t_key) if t_key else None
+            target_source_id = target_sources.get((r["exam_year"], r["paper_set"]))
+
+            q_obj = PYQQuestion(
+                source_id=target_source_id,
+                subject_id=target_subj.id,
+                topic_id=target_topic_id,
+                exam_year=r["exam_year"],
+                paper_set=r["paper_set"],
+                question_number=r["question_number"],
+                question_type=r["question_type"],
+                marks=r["marks"],
+                negative_marks=r["negative_marks"],
+                difficulty=r["difficulty"],
+                question_text=r["question_text"],
+                question_latex=r["question_latex"],
+                image_urls=json.loads(r["image_urls"]) if isinstance(r["image_urls"], str) else (r["image_urls"] or []),
+                options=json.loads(r["options"]) if isinstance(r["options"], str) else (r["options"] or []),
+                correct_answer=json.loads(r["correct_answer"]) if isinstance(r["correct_answer"], str) else r["correct_answer"],
+                nat_range_min=r["nat_range_min"],
+                nat_range_max=r["nat_range_max"],
+                explanation=r["explanation"],
+                explanation_type=r["explanation_type"],
+                source_reference_url=r["source_reference_url"],
+                answer_verified=bool(r["answer_verified"]),
+                needs_review=bool(r["needs_review"]),
+                is_sample_preview=bool(r["is_sample_preview"]),
+            )
+            db.add(q_obj)
+            db.flush()
+            q_id_map[r["id"]] = q_obj.id
+
+        key_rows = conn.execute("SELECT * FROM official_answer_keys ORDER BY id ASC").fetchall()
+        for kr in key_rows:
+            target_source_id = target_sources.get((kr["exam_year"], kr["paper_set"]))
+            if not target_source_id:
+                continue
+            db.add(
+                OfficialAnswerKey(
+                    source_id=target_source_id,
+                    question_id=q_id_map.get(kr["question_id"]),
+                    exam_year=kr["exam_year"],
+                    paper_set=kr["paper_set"],
+                    question_number=kr["question_number"],
+                    question_type=kr["question_type"],
+                    official_key=kr["official_key"],
+                    nat_min=kr["nat_min"],
+                    nat_max=kr["nat_max"],
+                    is_mta=bool(kr["is_mta"]),
+                )
+            )
+        db.commit()
+    finally:
+        conn.close()
+
+
 def seed_initial_data(db: Session) -> None:
     # 1. Seed Subjects & Topics
     subjects_by_code: Dict[str, Subject] = {}
@@ -715,6 +819,9 @@ def seed_initial_data(db: Session) -> None:
         _import_official_2026_papers(db, subjects_by_code)
     else:
         import_all_2020_to_2026_papers(db, subjects_by_code)
+
+    # Fallback: bootstrap pre-extracted PYQs from bundled SQLite when raw PDFs are absent (e.g. fresh Postgres DB)
+    _bootstrap_pyqs_from_bundled_db(db, subjects_by_code)
 
     # 5. Ensure every lecture has its auto-unlocked PYQ test
     _ensure_lecture_unlock_tests(db, subjects_by_code)

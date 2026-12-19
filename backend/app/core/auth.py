@@ -4,6 +4,7 @@ import bcrypt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -14,6 +15,10 @@ settings = get_settings()
 security = HTTPBearer(auto_error=False)
 
 DEFAULT_LOCAL_EMAIL = "aspirant@gate2027.local"
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
 
 
 def hash_password(password: str) -> str:
@@ -27,10 +32,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def create_access_token(user_id: str, email: str, expires_delta: Optional[timedelta] = None) -> str:
-    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=7))
+    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=90))
     payload = {
         "sub": user_id,
-        "email": email,
+        "email": normalize_email(email),
         "exp": expire,
         "iss": "gate-cs-arena-2027",
     }
@@ -79,13 +84,18 @@ def get_current_user(
     if credentials and credentials.credentials:
         payload = decode_token(credentials.credentials)
         sub = payload.get("sub")
-        email = payload.get("email")
+        raw_email = payload.get("email")
+        email = normalize_email(raw_email) if isinstance(raw_email, str) and raw_email.strip() else None
 
         user = None
         if sub:
             user = db.query(User).filter((User.id == sub) | (User.supabase_uid == sub)).first()
         if not user and email:
-            user = db.query(User).filter(User.email == email).first()
+            user = db.query(User).filter(func.lower(User.email) == email).first()
+            if user and sub and user.id != sub and not user.supabase_uid:
+                user.supabase_uid = sub
+                db.commit()
+                db.refresh(user)
 
         if not user and email:
             # Auto-provision user authenticated via Supabase Auth

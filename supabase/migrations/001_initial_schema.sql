@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     supabase_uid UUID UNIQUE,
     email TEXT UNIQUE NOT NULL,
+    password_hash TEXT,
     full_name TEXT NOT NULL DEFAULT 'GATE 2027 Aspirant',
     target_year INTEGER NOT NULL DEFAULT 2027,
     daily_study_goal_hours NUMERIC(4,2) NOT NULL DEFAULT 6.0,

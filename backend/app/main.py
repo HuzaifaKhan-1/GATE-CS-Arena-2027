@@ -16,7 +16,7 @@ from app.api.routes import (
     tests,
 )
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine, ensure_schema_migrations
 from app.services.seed_data import seed_initial_data
 
 settings = get_settings()
@@ -25,6 +25,7 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    ensure_schema_migrations()
     Path(settings.MEDIA_DIR).mkdir(parents=True, exist_ok=True)
     db = SessionLocal()
     try:
