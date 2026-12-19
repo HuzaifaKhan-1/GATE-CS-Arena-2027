@@ -358,3 +358,23 @@ class StudyLog(Base):
     video_seconds = Column(Integer, nullable=False, default=0)
     practice_seconds = Column(Integer, nullable=False, default=0)
     mock_seconds = Column(Integer, nullable=False, default=0)
+
+
+class LectureNote(Base):
+    __tablename__ = "lecture_notes"
+
+    id = Column(String(36), primary_key=True, default=gen_uuid)
+    user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    lecture_id = Column(Integer, ForeignKey("video_lectures.id", ondelete="CASCADE"), nullable=False, index=True)
+    topic_name = Column(String(255), nullable=False, default="Core Concept")
+    category = Column(String(32), nullable=False, default="remember")  # formula | trick | remember | trap | comparison
+    title = Column(String(255), nullable=False)
+    content = Column(Text, nullable=False)
+    highlight_formula = Column(Text, nullable=True)
+    timestamp_seconds = Column(Integer, nullable=False, default=0)
+    end_timestamp_seconds = Column(Integer, nullable=True)
+    source_type = Column(String(32), nullable=False, default="auto_curated")  # auto_curated | auto_transcript | auto_ai | user_custom
+    is_starred = Column(Boolean, nullable=False, default=False)
+    display_order = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)

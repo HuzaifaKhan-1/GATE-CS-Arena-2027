@@ -52,18 +52,30 @@ export function YouTubeTrackerPlayer({
   lecture,
   onUpdated,
   onStartTest,
+  onTimeUpdate,
+  seekToRequest,
+  onUrlSaved,
 }: {
   lecture: VideoLecture;
   onUpdated: (updated: VideoLecture) => void;
   onStartTest: (testId: string) => void;
+  onTimeUpdate?: (seconds: number, isPlaying: boolean) => void;
+  seekToRequest?: { seconds: number; nonce: number } | null;
+  onUrlSaved?: () => void;
 }) {
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const isPlayingRef = useRef(false);
   const pendingDeltaRef = useRef(0);
   const lastPositionRef = useRef(lecture.last_position_seconds || 0);
+  const onTimeUpdateRef = useRef(onTimeUpdate);
 
-  const [manualPct, setManualPct] = useState<number>(Math.round(lecture.watched_percentage));
+  useEffect(() => {
+    onTimeUpdateRef.current = onTimeUpdate;
+  }, [onTimeUpdate]);
+
+  const [draftManualPct, setDraftManualPct] = useState<number | null>(null);
+  const manualPct = draftManualPct ?? Math.round(lecture.watched_percentage);
   const [urlInput, setUrlInput] = useState(lecture.youtube_url || "");
   const [instructorInput, setInstructorInput] = useState(lecture.instructor || "");
   const [durationHoursInput, setDurationHoursInput] = useState(
@@ -74,17 +86,20 @@ export function YouTubeTrackerPlayer({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Handle seek requests from Live Short Notes timestamp pills
   useEffect(() => {
-    setManualPct(Math.round(lecture.watched_percentage));
-    setUrlInput(lecture.youtube_url || "");
-    setInstructorInput(lecture.instructor || "");
-    setDurationHoursInput(
-      lecture.duration_seconds > 0 ? (lecture.duration_seconds / 3600).toFixed(2) : ""
-    );
-    setShowUrlEditor(!lecture.youtube_video_id);
-    setShowResetConfirm(false);
-    lastPositionRef.current = lecture.last_position_seconds || 0;
-  }, [lecture.id, lecture.youtube_video_id, lecture.youtube_url, lecture.watched_percentage, lecture.last_position_seconds, lecture.instructor, lecture.duration_seconds]);
+    if (!seekToRequest) return;
+    const sec = Math.max(0, Math.floor(seekToRequest.seconds));
+    lastPositionRef.current = sec;
+    onTimeUpdateRef.current?.(sec, isPlayingRef.current);
+    if (playerRef.current) {
+      try {
+        playerRef.current.seekTo(sec, true);
+      } catch {
+        // ignore if player not ready yet
+      }
+    }
+  }, [seekToRequest]);
 
   // Flush tracked watch delta to FastAPI
   const flushProgress = async () => {
@@ -139,6 +154,12 @@ export function YouTubeTrackerPlayer({
             const endedState = window.YT?.PlayerState?.ENDED ?? 0;
             if (event.data === playingState) {
               isPlayingRef.current = true;
+              try {
+                lastPositionRef.current = event.target.getCurrentTime() || lastPositionRef.current;
+              } catch {
+                // ignore
+              }
+              onTimeUpdateRef.current?.(Math.floor(lastPositionRef.current), true);
             } else {
               isPlayingRef.current = false;
               try {
@@ -146,6 +167,7 @@ export function YouTubeTrackerPlayer({
               } catch {
                 // ignore
               }
+              onTimeUpdateRef.current?.(Math.floor(lastPositionRef.current), false);
               void flushProgress();
               if (event.data === endedState) {
                 void api
@@ -186,6 +208,7 @@ export function YouTubeTrackerPlayer({
         } catch {
           // ignore
         }
+        onTimeUpdateRef.current?.(Math.floor(lastPositionRef.current), true);
       }
     }, 1000);
 
@@ -227,6 +250,7 @@ export function YouTubeTrackerPlayer({
       });
       onUpdated(updated);
       setShowUrlEditor(false);
+      onUrlSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save YouTube URL");
     } finally {
@@ -241,6 +265,7 @@ export function YouTubeTrackerPlayer({
       const updated = await api.patch<VideoLecture>(`/lectures/${lecture.id}/progress`, {
         manual_percentage: manualPct,
       });
+      setDraftManualPct(null);
       onUpdated(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update progress");
@@ -268,6 +293,9 @@ export function YouTubeTrackerPlayer({
     setSaving(true);
     try {
       const updated = await api.post<VideoLecture>(`/lectures/${lecture.id}/reset`);
+      setDraftManualPct(null);
+      lastPositionRef.current = 0;
+      onTimeUpdateRef.current?.(0, false);
       onUpdated(updated);
       setShowResetConfirm(false);
     } finally {
@@ -433,7 +461,7 @@ export function YouTubeTrackerPlayer({
                 min={0}
                 max={100}
                 value={manualPct}
-                onChange={(e) => setManualPct(Number(e.target.value))}
+                onChange={(e) => setDraftManualPct(Number(e.target.value))}
                 className="w-full accent-indigo-600 cursor-pointer"
               />
             </div>

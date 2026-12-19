@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     ALLOW_DEV_AUTH: bool = True
     SEED_ONLY_LATEST_YEAR: bool = False
 
+    # Optional AI keys for enhanced YouTube transcript-to-notes synthesis
+    GEMINI_API_KEY: str = ""
+    OPENAI_API_KEY: str = ""
+
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
     CORS_ORIGIN_REGEX: str = ""
     MEDIA_DIR: str = "./media"

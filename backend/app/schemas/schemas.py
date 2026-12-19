@@ -378,3 +378,66 @@ class StagedQuestionUpdate(BaseModel):
     options: Optional[List[PYQOption]] = None
     extracted_answer: Optional[Any] = None
     review_status: Optional[Literal["pending", "approved", "rejected"]] = None
+
+
+# --- Lecture Short Notes ---
+NoteCategory = Literal["formula", "trick", "remember", "trap", "comparison"]
+
+
+class LectureNoteOut(BaseModel):
+    id: str
+    lecture_id: int
+    topic_name: str
+    category: NoteCategory
+    title: str
+    content: str
+    highlight_formula: Optional[str] = None
+    timestamp_seconds: int
+    end_timestamp_seconds: Optional[int] = None
+    source_type: str
+    is_starred: bool
+    display_order: int
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class LectureNoteCreate(BaseModel):
+    topic_name: str = Field(default="Quick Capture", min_length=1, max_length=255)
+    category: NoteCategory = "remember"
+    title: str = Field(min_length=1, max_length=255)
+    content: str = Field(min_length=1)
+    highlight_formula: Optional[str] = None
+    timestamp_seconds: int = Field(default=0, ge=0)
+    is_starred: bool = False
+
+
+class LectureNoteUpdate(BaseModel):
+    topic_name: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    category: Optional[NoteCategory] = None
+    title: Optional[str] = Field(default=None, min_length=1, max_length=255)
+    content: Optional[str] = Field(default=None, min_length=1)
+    highlight_formula: Optional[str] = None
+    timestamp_seconds: Optional[int] = Field(default=None, ge=0)
+    is_starred: Optional[bool] = None
+
+
+class LectureNotesGenerateRequest(BaseModel):
+    force_regenerate: bool = False
+    current_position_seconds: Optional[int] = Field(default=None, ge=0)
+
+
+class LectureNotesCollectionOut(BaseModel):
+    lecture_id: int
+    lecture_title: str
+    subject_code: str
+    subject_name: str
+    total_notes: int
+    formula_count: int
+    trick_count: int
+    remember_count: int
+    trap_count: int
+    comparison_count: int
+    generation_mode: str
+    notes: List[LectureNoteOut]

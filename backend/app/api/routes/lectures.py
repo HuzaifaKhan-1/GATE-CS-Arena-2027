@@ -1,18 +1,25 @@
 import re
 from datetime import datetime, timezone
-from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.core.database import get_db
-from app.models.models import StudyLog, Subject, Test, User, VideoLecture, VideoProgress
+from app.models.models import LectureNote, StudyLog, Subject, Test, User, VideoLecture, VideoProgress
 from app.schemas.schemas import (
+    LectureNoteCreate,
+    LectureNoteOut,
+    LectureNotesCollectionOut,
+    LectureNotesGenerateRequest,
+    LectureNoteUpdate,
     LectureOut,
     LectureUrlUpdate,
     VideoOverviewStats,
     VideoProgressUpdate,
 )
+from app.services.lecture_notes_engine import generate_and_store_lecture_notes
+from app.services.notes_pdf_exporter import build_lecture_notes_pdf
 
 router = APIRouter(prefix="/lectures", tags=["lectures"])
 
@@ -142,6 +149,15 @@ def update_lecture_url(
     db.refresh(lec)
 
     subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
+    # If user already has notes for this lecture, re-align/regenerate them to the new video
+    has_notes = (
+        db.query(LectureNote.id)
+        .filter(LectureNote.user_id == current_user.id, LectureNote.lecture_id == lecture_id)
+        .first()
+    )
+    if has_notes:
+        generate_and_store_lecture_notes(db, current_user.id, lec, subj, force_regenerate=True)
+
     prog = (
         db.query(VideoProgress)
         .filter(VideoProgress.user_id == current_user.id, VideoProgress.lecture_id == lecture_id)
@@ -273,3 +289,211 @@ def reset_lecture_progress(
     subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
     test = db.query(Test).filter(Test.slug == lec.unlock_test_slug).first()
     return _build_lecture_out(lec, subj, prog, test)
+
+
+def _build_notes_collection(
+    lec: VideoLecture,
+    subj: Subject,
+    notes: List[LectureNote],
+    generation_mode: str,
+) -> LectureNotesCollectionOut:
+    counts = {"formula": 0, "trick": 0, "remember": 0, "trap": 0, "comparison": 0}
+    for n in notes:
+        if n.category in counts:
+            counts[n.category] += 1
+    return LectureNotesCollectionOut(
+        lecture_id=lec.id,
+        lecture_title=lec.title,
+        subject_code=subj.code,
+        subject_name=subj.name,
+        total_notes=len(notes),
+        formula_count=counts["formula"],
+        trick_count=counts["trick"],
+        remember_count=counts["remember"],
+        trap_count=counts["trap"],
+        comparison_count=counts["comparison"],
+        generation_mode=generation_mode,
+        notes=[LectureNoteOut.model_validate(n) for n in notes],
+    )
+
+
+@router.get("/{lecture_id}/notes", response_model=LectureNotesCollectionOut)
+def get_lecture_notes(
+    lecture_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    lec = db.query(VideoLecture).filter(VideoLecture.id == lecture_id).first()
+    if not lec:
+        raise HTTPException(status_code=404, detail="Video lecture not found.")
+    subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
+    notes, mode = generate_and_store_lecture_notes(db, current_user.id, lec, subj, force_regenerate=False)
+    return _build_notes_collection(lec, subj, notes, mode)
+
+
+@router.post("/{lecture_id}/notes/generate", response_model=LectureNotesCollectionOut)
+def generate_lecture_notes(
+    lecture_id: int,
+    payload: LectureNotesGenerateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    lec = db.query(VideoLecture).filter(VideoLecture.id == lecture_id).first()
+    if not lec:
+        raise HTTPException(status_code=404, detail="Video lecture not found.")
+    subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
+    notes, mode = generate_and_store_lecture_notes(
+        db, current_user.id, lec, subj, force_regenerate=payload.force_regenerate
+    )
+    return _build_notes_collection(lec, subj, notes, mode)
+
+
+@router.post("/{lecture_id}/notes", response_model=LectureNoteOut, status_code=201)
+def create_lecture_note(
+    lecture_id: int,
+    payload: LectureNoteCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    lec = db.query(VideoLecture).filter(VideoLecture.id == lecture_id).first()
+    if not lec:
+        raise HTTPException(status_code=404, detail="Video lecture not found.")
+
+    note = LectureNote(
+        user_id=current_user.id,
+        lecture_id=lecture_id,
+        topic_name=payload.topic_name.strip(),
+        category=payload.category,
+        title=payload.title.strip(),
+        content=payload.content.strip(),
+        highlight_formula=payload.highlight_formula.strip() if payload.highlight_formula else None,
+        timestamp_seconds=payload.timestamp_seconds,
+        source_type="user_custom",
+        is_starred=payload.is_starred,
+        display_order=999,
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return LectureNoteOut.model_validate(note)
+
+
+@router.patch("/{lecture_id}/notes/{note_id}", response_model=LectureNoteOut)
+def update_lecture_note(
+    lecture_id: int,
+    note_id: str,
+    payload: LectureNoteUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    note = (
+        db.query(LectureNote)
+        .filter(
+            LectureNote.id == note_id,
+            LectureNote.lecture_id == lecture_id,
+            LectureNote.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not note:
+        raise HTTPException(status_code=404, detail="Lecture note not found.")
+
+    if payload.topic_name is not None:
+        note.topic_name = payload.topic_name.strip()
+    if payload.category is not None:
+        note.category = payload.category
+    if payload.title is not None:
+        note.title = payload.title.strip()
+    if payload.content is not None:
+        note.content = payload.content.strip()
+    if payload.highlight_formula is not None:
+        note.highlight_formula = payload.highlight_formula.strip() or None
+    if payload.timestamp_seconds is not None:
+        note.timestamp_seconds = payload.timestamp_seconds
+    if payload.is_starred is not None:
+        note.is_starred = payload.is_starred
+
+    db.commit()
+    db.refresh(note)
+    return LectureNoteOut.model_validate(note)
+
+
+@router.delete("/{lecture_id}/notes/{note_id}")
+def delete_lecture_note(
+    lecture_id: int,
+    note_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    note = (
+        db.query(LectureNote)
+        .filter(
+            LectureNote.id == note_id,
+            LectureNote.lecture_id == lecture_id,
+            LectureNote.user_id == current_user.id,
+        )
+        .first()
+    )
+    if not note:
+        raise HTTPException(status_code=404, detail="Lecture note not found.")
+    db.delete(note)
+    db.commit()
+    return {"deleted": True, "id": note_id}
+
+
+@router.get("/{lecture_id}/notes/pdf")
+def download_lecture_notes_pdf(
+    lecture_id: int,
+    scope: str = Query(default="all", pattern="^(all|watched)$"),
+    max_seconds: Optional[int] = Query(default=None, ge=0),
+    category: Optional[str] = Query(default=None),
+    starred_only: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    lec = db.query(VideoLecture).filter(VideoLecture.id == lecture_id).first()
+    if not lec:
+        raise HTTPException(status_code=404, detail="Video lecture not found.")
+    subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
+
+    notes, _ = generate_and_store_lecture_notes(db, current_user.id, lec, subj, force_regenerate=False)
+
+    scope_label = "Complete Lecture Notes"
+    if scope == "watched":
+        cutoff = max_seconds
+        include_all_completed = False
+        if cutoff is None:
+            prog = (
+                db.query(VideoProgress)
+                .filter(VideoProgress.user_id == current_user.id, VideoProgress.lecture_id == lecture_id)
+                .first()
+            )
+            if prog and prog.status == "completed":
+                include_all_completed = True
+            cutoff = max(prog.last_position_seconds or 0, prog.watched_seconds or 0) if prog else 0
+        if include_all_completed:
+            scope_label = "Completed Lecture Notes"
+        else:
+            notes = [n for n in notes if n.timestamp_seconds <= cutoff or n.source_type == "user_custom"]
+            h = cutoff // 3600
+            m = (cutoff % 3600) // 60
+            s = cutoff % 60
+            scope_label = f"Captured up to {h:02d}:{m:02d}:{s:02d}"
+
+    if category and category != "all":
+        notes = [n for n in notes if n.category == category]
+        scope_label += f" ({category.title()}s)"
+
+    if starred_only:
+        notes = [n for n in notes if n.is_starred]
+        scope_label += " (Pinned Only)"
+
+    pdf_bytes = build_lecture_notes_pdf(lec, subj, notes, scope_label=scope_label)
+    safe_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{subj.code}_{lec.title}").strip("_")
+    filename = f"GATE_Short_Notes_{safe_slug}.pdf"
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )

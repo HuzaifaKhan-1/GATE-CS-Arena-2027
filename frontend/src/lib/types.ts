@@ -335,3 +335,37 @@ export interface AnalyticsDashboard {
     accuracy: number;
   }>;
 }
+
+export type NoteCategory = "formula" | "trick" | "remember" | "trap" | "comparison";
+
+export interface LectureNote {
+  id: string;
+  lecture_id: number;
+  topic_name: string;
+  category: NoteCategory;
+  title: string;
+  content: string;
+  highlight_formula?: string | null;
+  timestamp_seconds: number;
+  end_timestamp_seconds?: number | null;
+  source_type: string;
+  is_starred: boolean;
+  display_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LectureNotesCollection {
+  lecture_id: number;
+  lecture_title: string;
+  subject_code: string;
+  subject_name: string;
+  total_notes: number;
+  formula_count: number;
+  trick_count: number;
+  remember_count: number;
+  trap_count: number;
+  comparison_count: number;
+  generation_mode: string;
+  notes: LectureNote[];
+}
