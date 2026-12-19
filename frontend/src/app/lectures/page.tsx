@@ -25,6 +25,7 @@ function LecturesContent() {
   const [liveIsPlaying, setLiveIsPlaying] = useState<boolean>(false);
   const [seekToRequest, setSeekToRequest] = useState<{ seconds: number; nonce: number } | null>(null);
   const [notesRefreshSignal, setNotesRefreshSignal] = useState<number>(0);
+  const [playerElement, setPlayerElement] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -217,6 +218,7 @@ function LecturesContent() {
               onTimeUpdate={handleTimeUpdate}
               seekToRequest={seekToRequest}
               onUrlSaved={() => setNotesRefreshSignal((n) => n + 1)}
+              onPlayerContainerReady={setPlayerElement}
             />
           )}
         </div>
@@ -260,6 +262,7 @@ function LecturesContent() {
               isPlaying={liveIsPlaying}
               onSeekTo={handleSeekTo}
               refreshSignal={notesRefreshSignal}
+              playerElement={playerElement}
             />
           ) : (
             <div className="space-y-2.5 max-h-[760px] overflow-y-auto pr-1">

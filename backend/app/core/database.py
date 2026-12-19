@@ -38,11 +38,17 @@ Base = declarative_base()
 def ensure_schema_migrations() -> None:
     """Apply lightweight idempotent schema migrations for existing databases."""
     inspector = inspect(engine)
-    if "users" in inspector.get_table_names():
+    tables = set(inspector.get_table_names())
+    if "users" in tables:
         columns = {col["name"] for col in inspector.get_columns("users")}
         if "password_hash" not in columns:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE users ADD COLUMN password_hash VARCHAR(255)"))
+    if "lecture_notes" in tables:
+        note_columns = {col["name"] for col in inspector.get_columns("lecture_notes")}
+        if "image_url" not in note_columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE lecture_notes ADD COLUMN image_url TEXT"))
 
 
 def get_db():

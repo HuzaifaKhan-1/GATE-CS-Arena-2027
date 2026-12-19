@@ -346,6 +346,7 @@ export interface LectureNote {
   title: string;
   content: string;
   highlight_formula?: string | null;
+  image_url?: string | null;
   timestamp_seconds: number;
   end_timestamp_seconds?: number | null;
   source_type: string;
@@ -368,4 +369,10 @@ export interface LectureNotesCollection {
   comparison_count: number;
   generation_mode: string;
   notes: LectureNote[];
+}
+
+export interface LectureFrameCaptureResult {
+  created: boolean;
+  reason: string;
+  note?: LectureNote | null;
 }

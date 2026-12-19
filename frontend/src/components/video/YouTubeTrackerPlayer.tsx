@@ -55,6 +55,7 @@ export function YouTubeTrackerPlayer({
   onTimeUpdate,
   seekToRequest,
   onUrlSaved,
+  onPlayerContainerReady,
 }: {
   lecture: VideoLecture;
   onUpdated: (updated: VideoLecture) => void;
@@ -62,13 +63,22 @@ export function YouTubeTrackerPlayer({
   onTimeUpdate?: (seconds: number, isPlaying: boolean) => void;
   seekToRequest?: { seconds: number; nonce: number } | null;
   onUrlSaved?: () => void;
+  onPlayerContainerReady?: (el: HTMLDivElement | null) => void;
 }) {
+  const playerWrapperRef = useRef<HTMLDivElement | null>(null);
   const playerHostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<YTPlayerInstance | null>(null);
   const isPlayingRef = useRef(false);
   const pendingDeltaRef = useRef(0);
   const lastPositionRef = useRef(lecture.last_position_seconds || 0);
   const onTimeUpdateRef = useRef(onTimeUpdate);
+
+  useEffect(() => {
+    onPlayerContainerReady?.(playerWrapperRef.current);
+    return () => {
+      onPlayerContainerReady?.(null);
+    };
+  }, [onPlayerContainerReady, lecture.id, lecture.youtube_video_id]);
 
   useEffect(() => {
     onTimeUpdateRef.current = onTimeUpdate;
@@ -408,7 +418,7 @@ export function YouTubeTrackerPlayer({
 
         {/* Video Embed Area */}
         {lecture.youtube_video_id ? (
-          <div className="relative aspect-video w-full bg-slate-950">
+          <div ref={playerWrapperRef} className="relative aspect-video w-full bg-slate-950">
             <div ref={playerHostRef} className="w-full h-full [&>iframe]:w-full [&>iframe]:h-full" />
           </div>
         ) : (

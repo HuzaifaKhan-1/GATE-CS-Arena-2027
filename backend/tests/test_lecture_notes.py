@@ -1,7 +1,12 @@
+import base64
+import io
+from pathlib import Path
 from unittest.mock import patch
 import pymupdf
+from PIL import Image
 from fastapi.testclient import TestClient
 
+from app.core.config import get_settings
 from app.main import app
 from app.services.lecture_notes_engine import (
     YouTubeChapter,
@@ -173,3 +178,85 @@ def test_lecture_short_notes_crud_regeneration_and_pdf_export():
             )
             assert del_resp.status_code == 200
             assert del_resp.json()["deleted"] is True
+
+
+def test_capture_note_from_screen_frame_ocr_and_pdf_embed():
+    # Create a tiny valid JPEG data URL representing a captured video frame
+    img = Image.new("RGB", (320, 180), color=(24, 32, 64))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+    empty_ctx = YouTubeContext(chapters=[], transcript=[], video_title=None)
+    created_paths = []
+    with patch("app.services.lecture_notes_engine.extract_youtube_video_context", return_value=empty_ctx):
+        with TestClient(app) as client:
+            lecs = client.get("/api/v1/lectures").json()["lectures"]
+            os_lec = next(l for l in lecs if l["subject_code"] == "OS")
+
+            # 1. Blank OCR with force_capture=False should skip creating noise
+            skip_resp = client.post(
+                f"/api/v1/lectures/{os_lec['id']}/notes/from-frame",
+                json={
+                    "timestamp_seconds": 420,
+                    "image_data_url": data_url,
+                    "ocr_text": "",
+                    "force_capture": False,
+                },
+            )
+            assert skip_resp.status_code == 200
+            assert skip_resp.json()["created"] is False
+
+            # 2. Meaningful on-screen OCR creates an auto_screen note with saved snapshot
+            cap_resp = client.post(
+                f"/api/v1/lectures/{os_lec['id']}/notes/from-frame",
+                json={
+                    "timestamp_seconds": 425,
+                    "image_data_url": data_url,
+                    "ocr_text": (
+                        "Banker's Algorithm Safety Formula\n"
+                        "Need[i] = Max[i] - Allocation[i]\n"
+                        "Safe sequence exists if every process can finish with Available"
+                    ),
+                    "force_capture": False,
+                },
+            )
+            assert cap_resp.status_code == 200
+            cap_data = cap_resp.json()
+            assert cap_data["created"] is True
+            note = cap_data["note"]
+            assert note["source_type"] == "auto_screen"
+            assert note["category"] == "formula"
+            assert "Need[i] = Max[i] - Allocation[i]" in (note["highlight_formula"] or "")
+            assert note["image_url"].startswith(f"/media/note_frames/{os_lec['id']}/")
+
+            rel = note["image_url"].removeprefix("/media/").lstrip("/\\")
+            abs_img = Path(get_settings().MEDIA_DIR) / rel
+            assert abs_img.exists()
+            created_paths.append(abs_img)
+
+            # 3. Nearby frame within 12s deduplicates when force_capture=False
+            dup_resp = client.post(
+                f"/api/v1/lectures/{os_lec['id']}/notes/from-frame",
+                json={
+                    "timestamp_seconds": 430,
+                    "image_data_url": data_url,
+                    "ocr_text": "Banker's Algorithm Safety Formula\nNeed[i] = Max[i] - Allocation[i]",
+                    "force_capture": False,
+                },
+            )
+            assert dup_resp.status_code == 200
+            assert dup_resp.json()["created"] is False
+
+            # 4. PDF export includes the captured on-screen note and embedded image
+            pdf_resp = client.get(f"/api/v1/lectures/{os_lec['id']}/notes/pdf?scope=all")
+            assert pdf_resp.status_code == 200
+            doc = pymupdf.open(stream=pdf_resp.content, filetype="pdf")
+            text = "\n".join(p.get_text() for p in doc)
+            image_count = sum(len(p.get_images()) for p in doc)
+            doc.close()
+            assert "Banker's Algorithm Safety Formula" in text
+            assert image_count >= 1
+
+    for p in created_paths:
+        p.unlink(missing_ok=True)

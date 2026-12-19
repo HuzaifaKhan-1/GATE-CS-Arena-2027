@@ -8,7 +8,9 @@ from app.core.auth import get_current_user
 from app.core.database import get_db
 from app.models.models import LectureNote, StudyLog, Subject, Test, User, VideoLecture, VideoProgress
 from app.schemas.schemas import (
+    LectureFrameCaptureOut,
     LectureNoteCreate,
+    LectureNoteFromFrameRequest,
     LectureNoteOut,
     LectureNotesCollectionOut,
     LectureNotesGenerateRequest,
@@ -18,7 +20,10 @@ from app.schemas.schemas import (
     VideoOverviewStats,
     VideoProgressUpdate,
 )
-from app.services.lecture_notes_engine import generate_and_store_lecture_notes
+from app.services.lecture_notes_engine import (
+    capture_note_from_screen_frame,
+    generate_and_store_lecture_notes,
+)
 from app.services.notes_pdf_exporter import build_lecture_notes_pdf
 
 router = APIRouter(prefix="/lectures", tags=["lectures"])
@@ -346,6 +351,37 @@ def generate_lecture_notes(
         db, current_user.id, lec, subj, force_regenerate=payload.force_regenerate
     )
     return _build_notes_collection(lec, subj, notes, mode)
+
+
+@router.post("/{lecture_id}/notes/from-frame", response_model=LectureFrameCaptureOut)
+def capture_lecture_note_from_frame(
+    lecture_id: int,
+    payload: LectureNoteFromFrameRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    lec = db.query(VideoLecture).filter(VideoLecture.id == lecture_id).first()
+    if not lec:
+        raise HTTPException(status_code=404, detail="Video lecture not found.")
+    subj = db.query(Subject).filter(Subject.id == lec.subject_id).first()
+
+    created, reason, note = capture_note_from_screen_frame(
+        db=db,
+        user_id=current_user.id,
+        lecture=lec,
+        subject=subj,
+        timestamp_seconds=payload.timestamp_seconds,
+        image_data_url=payload.image_data_url,
+        ocr_text=payload.ocr_text,
+        vision_api_key=payload.vision_api_key,
+        vision_provider=payload.vision_provider,
+        force_capture=payload.force_capture,
+    )
+    return LectureFrameCaptureOut(
+        created=created,
+        reason=reason,
+        note=LectureNoteOut.model_validate(note) if note else None,
+    )
 
 
 @router.post("/{lecture_id}/notes", response_model=LectureNoteOut, status_code=201)

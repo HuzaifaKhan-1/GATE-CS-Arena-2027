@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS lecture_notes (
     title VARCHAR(255) NOT NULL,
     content TEXT NOT NULL,
     highlight_formula TEXT,
+    image_url TEXT,
     timestamp_seconds INTEGER NOT NULL DEFAULT 0,
     end_timestamp_seconds INTEGER,
     source_type VARCHAR(32) NOT NULL DEFAULT 'auto_curated',

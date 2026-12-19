@@ -1,10 +1,16 @@
+import base64
 import html
+import io
 import json
 import re
+import time
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
+from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -32,6 +38,8 @@ class YouTubeContext:
 
 
 _CHAPTER_RE = re.compile(r"(?:^|\n)\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s+[-–—:]?\s*([^\n]{3,90})")
+_YT_CTX_CACHE: Dict[str, Tuple[float, YouTubeContext]] = {}
+_YT_CTX_TTL_SECONDS = 1800.0
 
 
 def _parse_hms_to_seconds(hours: Optional[str], minutes: str, seconds: str) -> int:
@@ -45,6 +53,11 @@ def extract_youtube_video_context(video_id: Optional[str]) -> YouTubeContext:
     """Best-effort extraction of public YouTube chapters and captions without blocking on failures."""
     if not video_id:
         return YouTubeContext(chapters=[], transcript=[])
+
+    now_ts = time.monotonic()
+    cached = _YT_CTX_CACHE.get(video_id)
+    if cached and (now_ts - cached[0]) < _YT_CTX_TTL_SECONDS:
+        return cached[1]
 
     chapters: List[YouTubeChapter] = []
     transcript: List[TranscriptSegment] = []
@@ -115,7 +128,9 @@ def extract_youtube_video_context(video_id: Optional[str]) -> YouTubeContext:
             seen_sec.add(c.start_seconds)
             unique_chapters.append(c)
 
-    return YouTubeContext(chapters=unique_chapters, transcript=transcript, video_title=video_title)
+    ctx = YouTubeContext(chapters=unique_chapters, transcript=transcript, video_title=video_title)
+    _YT_CTX_CACHE[video_id] = (time.monotonic(), ctx)
+    return ctx
 
 
 def _classify_transcript_chunk(text: str) -> Tuple[str, str]:
@@ -465,3 +480,322 @@ def generate_and_store_lecture_notes(
         .all()
     )
     return all_notes, generation_mode
+
+
+def _save_screen_frame_image(image_data_url: str, lecture_id: int) -> Tuple[Optional[str], Optional[bytes], Optional[Path]]:
+    """Decode a base64 data URL, resize/compress to JPEG, and persist under MEDIA_DIR/note_frames."""
+    m = re.match(r"^data:image/(?:jpeg|jpg|png|webp);base64,(.+)$", image_data_url.strip(), re.IGNORECASE | re.DOTALL)
+    if not m:
+        return None, None, None
+    try:
+        raw_bytes = base64.b64decode(m.group(1), validate=True)
+        img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        max_w = 1024
+        if img.width > max_w:
+            new_h = max(1, int(round(img.height * (max_w / img.width))))
+            img = img.resize((max_w, new_h), Image.Resampling.LANCZOS)
+        out_buf = io.BytesIO()
+        img.save(out_buf, format="JPEG", quality=82, optimize=True)
+        jpeg_bytes = out_buf.getvalue()
+
+        settings = get_settings()
+        rel_dir = Path("note_frames") / str(lecture_id)
+        abs_dir = Path(settings.MEDIA_DIR) / rel_dir
+        abs_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"frame_{uuid.uuid4().hex[:12]}.jpg"
+        abs_path = abs_dir / filename
+        abs_path.write_bytes(jpeg_bytes)
+        public_url = f"/media/note_frames/{lecture_id}/{filename}"
+        return public_url, jpeg_bytes, abs_path
+    except Exception:
+        return None, None, None
+
+
+def _try_vision_ai_on_frame(
+    jpeg_bytes: bytes,
+    lecture_title: str,
+    subject_name: str,
+    timestamp_seconds: int,
+    chapter_hint: Optional[str],
+    ocr_text: Optional[str],
+    vision_api_key: Optional[str],
+    vision_provider: str = "auto",
+) -> Optional[Dict[str, Any]]:
+    """Use Gemini Vision or OpenAI Vision to extract formulas, tricks, and key points visible on screen."""
+    settings = get_settings()
+    explicit_key = (vision_api_key or "").strip()
+
+    use_openai = False
+    api_key = ""
+    if explicit_key:
+        if vision_provider == "openai" or (vision_provider == "auto" and explicit_key.startswith("sk-")):
+            use_openai = True
+            api_key = explicit_key
+        else:
+            api_key = explicit_key
+    elif vision_provider == "openai" and settings.OPENAI_API_KEY:
+        use_openai = True
+        api_key = settings.OPENAI_API_KEY
+    elif settings.GEMINI_API_KEY:
+        api_key = settings.GEMINI_API_KEY
+    elif settings.OPENAI_API_KEY:
+        use_openai = True
+        api_key = settings.OPENAI_API_KEY
+
+    if not api_key:
+        return None
+
+    h = timestamp_seconds // 3600
+    m = (timestamp_seconds % 3600) // 60
+    s = timestamp_seconds % 60
+    ts_str = f"{h:02d}:{m:02d}:{s:02d}"
+    hint_parts = [f"Lecture: {lecture_title} ({subject_name})", f"Timestamp: {ts_str}"]
+    if chapter_hint:
+        hint_parts.append(f"Current Chapter: {chapter_hint}")
+    if ocr_text and ocr_text.strip():
+        hint_parts.append(f"OCR hint:\n{ocr_text.strip()[:1200]}")
+
+    prompt = (
+        "You are a GATE CS short-notes maker watching a lecture slide/board in real time.\n"
+        + "\n".join(hint_parts)
+        + "\n\nInspect the attached video frame carefully. Extract everything important shown on screen "
+        "(formulas, short tricks, theorems, algorithms, SQL/code rules, edge cases, comparisons).\n"
+        "Return ONLY valid JSON with keys:\n"
+        "- should_create (boolean: false ONLY if the screen has no educational content like a blank transition or only a talking head)\n"
+        "- category (one of: formula, trick, remember, trap, comparison)\n"
+        "- topic_name (short 2-5 word topic)\n"
+        "- title (crisp 3-8 word note title)\n"
+        "- highlight_formula (string or null: exact main formula/rule visible on screen using $...$ math)\n"
+        "- content (string: 2-5 ultra-crisp bullet points starting with '• ', using **bold** and $...$ math)"
+    )
+
+    b64_img = base64.b64encode(jpeg_bytes).decode("ascii")
+    try:
+        if not use_openai:
+            url = (
+                "https://generativelanguage.googleapis.com/v1beta/models/"
+                f"gemini-2.0-flash:generateContent?key={api_key}"
+            )
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}},
+                        ]
+                    }
+                ],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.15},
+            }
+            with httpx.Client(timeout=18.0) as client:
+                r = client.post(url, json=payload)
+                if r.status_code == 200:
+                    raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict):
+                        return parsed
+        else:
+            payload = {
+                "model": "gpt-4o-mini",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": prompt},
+                            {
+                                "type": "image_url",
+                                "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
+                            },
+                        ],
+                    }
+                ],
+                "temperature": 0.15,
+            }
+            with httpx.Client(timeout=18.0) as client:
+                r = client.post(
+                    "https://api.openai.com/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json=payload,
+                )
+                if r.status_code == 200:
+                    raw = r.json()["choices"][0]["message"]["content"]
+                    raw = re.sub(r"^```json\s*|\s*```$", "", raw.strip())
+                    parsed = json.loads(raw)
+                    if isinstance(parsed, dict):
+                        return parsed
+    except Exception:
+        return None
+    return None
+
+
+def _build_note_from_ocr_text(
+    ocr_text: str,
+    lecture_title: str,
+    timestamp_seconds: int,
+    chapter_hint: Optional[str],
+    force_capture: bool,
+) -> Optional[Dict[str, Any]]:
+    """Structure raw on-screen OCR text into a concise colorful short note without requiring external API keys."""
+    raw_lines = [re.sub(r"\s+", " ", ln).strip(" -|•·\t") for ln in (ocr_text or "").splitlines()]
+    clean_lines: List[str] = []
+    seen_low = set()
+    for ln in raw_lines:
+        # Keep lines with at least 3 alphanumeric chars and avoid YouTube UI chrome noise
+        alnum = re.findall(r"[A-Za-z0-9]", ln)
+        if len(alnum) < 4:
+            continue
+        low = ln.lower()
+        if any(noise in low for noise in ["subscribe", "watch on youtube", "share", "copy link", "skip ad", "playback speed"]):
+            continue
+        if low in seen_low:
+            continue
+        seen_low.add(low)
+        clean_lines.append(ln)
+
+    combined_chars = sum(len(re.findall(r"[A-Za-z0-9]", ln)) for ln in clean_lines)
+    if combined_chars < 12 and not force_capture:
+        return None
+
+    h = timestamp_seconds // 3600
+    m = (timestamp_seconds % 3600) // 60
+    s = timestamp_seconds % 60
+    ts_str = f"{h:02d}:{m:02d}:{s:02d}"
+
+    topic_name = chapter_hint or lecture_title
+    formula_line: Optional[str] = None
+    for ln in clean_lines:
+        if any(sym in ln for sym in ["=", "->", "=>", "<=", ">=", "O(", "Theta(", "log(", "mod ", "∪", "∩", "∑"]):
+            if 6 <= len(ln) <= 140:
+                formula_line = ln
+                break
+
+    joined_low = " ".join(clean_lines).lower()
+    if formula_line or any(k in joined_low for k in ["formula", "theorem", "complexity", "equation"]):
+        category = "formula"
+    elif any(k in joined_low for k in ["trick", "shortcut", "quick", "easy", "hack"]):
+        category = "trick"
+    elif any(k in joined_low for k in ["trap", "mistake", "careful", "exception", "never", "note:"]):
+        category = "trap"
+    elif any(k in joined_low for k in [" vs ", "versus", "difference", "compare"]):
+        category = "comparison"
+    else:
+        category = "remember"
+
+    if clean_lines:
+        first = clean_lines[0]
+        title = first[:90] if 8 <= len(first) <= 90 else f"On-Screen Capture: {topic_name[:50]}"
+        bullet_candidates = [ln for ln in clean_lines[:6] if ln != formula_line][:5]
+        if not bullet_candidates:
+            bullet_candidates = clean_lines[:4]
+        content = "\n".join(f"• {ln}" for ln in bullet_candidates)
+    else:
+        title = f"Captured Slide @ {ts_str}"
+        content = f"• Visual slide/board snapshot captured at `{ts_str}` during **{topic_name}**."
+
+    return {
+        "category": category,
+        "topic_name": topic_name[:250],
+        "title": title[:250],
+        "highlight_formula": formula_line,
+        "content": content,
+    }
+
+
+def capture_note_from_screen_frame(
+    db: Session,
+    user_id: str,
+    lecture: VideoLecture,
+    subject: Subject,
+    timestamp_seconds: int,
+    image_data_url: str,
+    ocr_text: Optional[str] = None,
+    vision_api_key: Optional[str] = None,
+    vision_provider: str = "auto",
+    force_capture: bool = False,
+) -> Tuple[bool, str, Optional[LectureNote]]:
+    """Analyze a live video frame from the user's screen and create a timestamped short-note card."""
+    if not force_capture:
+        nearby = (
+            db.query(LectureNote)
+            .filter(
+                LectureNote.user_id == user_id,
+                LectureNote.lecture_id == lecture.id,
+                LectureNote.source_type == "auto_screen",
+                LectureNote.timestamp_seconds >= max(0, timestamp_seconds - 12),
+                LectureNote.timestamp_seconds <= timestamp_seconds + 12,
+            )
+            .first()
+        )
+        if nearby:
+            return False, "Recent screen note already captured for this moment.", None
+
+    public_url, jpeg_bytes, abs_path = _save_screen_frame_image(image_data_url, lecture.id)
+    if not public_url or not jpeg_bytes:
+        return False, "Invalid screen frame image data.", None
+
+    # Find nearest chapter title if available
+    chapter_hint: Optional[str] = None
+    yt_ctx = extract_youtube_video_context(lecture.youtube_video_id)
+    for ch in yt_ctx.chapters:
+        if ch.start_seconds <= timestamp_seconds + 15:
+            chapter_hint = ch.title
+
+    ai_result = _try_vision_ai_on_frame(
+        jpeg_bytes=jpeg_bytes,
+        lecture_title=lecture.title,
+        subject_name=subject.name,
+        timestamp_seconds=timestamp_seconds,
+        chapter_hint=chapter_hint,
+        ocr_text=ocr_text,
+        vision_api_key=vision_api_key,
+        vision_provider=vision_provider,
+    )
+
+    valid_cats = {"formula", "trick", "remember", "trap", "comparison"}
+    structured: Optional[Dict[str, Any]] = None
+    if ai_result is not None:
+        if ai_result.get("should_create") is False and not force_capture:
+            if abs_path and abs_path.exists():
+                abs_path.unlink(missing_ok=True)
+            return False, "No new slide or formula detected on screen yet.", None
+        cat = str(ai_result.get("category", "remember")).lower()
+        if cat not in valid_cats:
+            cat = "remember"
+        structured = {
+            "category": cat,
+            "topic_name": str(ai_result.get("topic_name") or chapter_hint or lecture.title)[:250],
+            "title": str(ai_result.get("title") or f"Screen Note @ {timestamp_seconds}s")[:250],
+            "highlight_formula": ai_result.get("highlight_formula"),
+            "content": str(ai_result.get("content") or "").strip() or "• Captured from video screen.",
+        }
+    else:
+        structured = _build_note_from_ocr_text(
+            ocr_text=ocr_text or "",
+            lecture_title=lecture.title,
+            timestamp_seconds=timestamp_seconds,
+            chapter_hint=chapter_hint,
+            force_capture=force_capture,
+        )
+        if structured is None:
+            if abs_path and abs_path.exists():
+                abs_path.unlink(missing_ok=True)
+            return False, "No readable slide text detected yet; waiting for next slide change.", None
+
+    note = LectureNote(
+        user_id=user_id,
+        lecture_id=lecture.id,
+        topic_name=structured["topic_name"],
+        category=structured["category"],
+        title=structured["title"],
+        content=structured["content"],
+        highlight_formula=structured.get("highlight_formula"),
+        image_url=public_url,
+        timestamp_seconds=timestamp_seconds,
+        source_type="auto_screen",
+        is_starred=False,
+        display_order=500,
+    )
+    db.add(note)
+    db.commit()
+    db.refresh(note)
+    return True, "Captured short note from screen.", note

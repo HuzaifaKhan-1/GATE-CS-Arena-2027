@@ -1,10 +1,13 @@
+import base64
 import html
 import io
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, List, Optional
 import pymupdf
 
+from app.core.config import get_settings
 from app.models.models import LectureNote, Subject, VideoLecture
 
 
@@ -199,6 +202,25 @@ def _render_rich_text_to_html(raw: str) -> str:
     return "<br/>".join(lines)
 
 
+def _build_note_image_block(image_url: Optional[str]) -> str:
+    if not image_url or not image_url.startswith("/media/"):
+        return ""
+    settings = get_settings()
+    rel = image_url.removeprefix("/media/").lstrip("/\\")
+    img_path = Path(settings.MEDIA_DIR) / rel
+    if not img_path.exists() or not img_path.is_file():
+        return ""
+    try:
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        return (
+            '<div style="margin-top:6px;">'
+            f'<img src="data:image/jpeg;base64,{b64}" style="width:260pt;border:1px solid #cbd5e1;" />'
+            "</div>"
+        )
+    except Exception:
+        return ""
+
+
 def build_lecture_notes_pdf(
     lecture: VideoLecture,
     subject: Subject,
@@ -230,6 +252,7 @@ def build_lecture_notes_pdf(
             )
 
         body_html = _render_rich_text_to_html(n.content)
+        img_block = _build_note_image_block(getattr(n, "image_url", None))
         cards_html.append(
             f"""
             <div style="border-left:5px solid {style['accent']};background-color:{style['bg']};padding:9px 12px;">
@@ -247,6 +270,7 @@ def build_lecture_notes_pdf(
               <div style="font-size:9.2pt;color:#1e293b;line-height:1.45;">
                 {body_html}
               </div>
+              {img_block}
             </div>
             """
         )

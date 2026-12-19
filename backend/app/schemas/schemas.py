@@ -392,6 +392,7 @@ class LectureNoteOut(BaseModel):
     title: str
     content: str
     highlight_formula: Optional[str] = None
+    image_url: Optional[str] = None
     timestamp_seconds: int
     end_timestamp_seconds: Optional[int] = None
     source_type: str
@@ -426,6 +427,21 @@ class LectureNoteUpdate(BaseModel):
 class LectureNotesGenerateRequest(BaseModel):
     force_regenerate: bool = False
     current_position_seconds: Optional[int] = Field(default=None, ge=0)
+
+
+class LectureNoteFromFrameRequest(BaseModel):
+    timestamp_seconds: int = Field(default=0, ge=0)
+    image_data_url: str = Field(min_length=32)
+    ocr_text: Optional[str] = None
+    vision_api_key: Optional[str] = None
+    vision_provider: Literal["auto", "gemini", "openai"] = "auto"
+    force_capture: bool = False
+
+
+class LectureFrameCaptureOut(BaseModel):
+    created: bool
+    reason: str
+    note: Optional[LectureNoteOut] = None
 
 
 class LectureNotesCollectionOut(BaseModel):

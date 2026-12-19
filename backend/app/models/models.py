@@ -371,6 +371,7 @@ class LectureNote(Base):
     title = Column(String(255), nullable=False)
     content = Column(Text, nullable=False)
     highlight_formula = Column(Text, nullable=True)
+    image_url = Column(Text, nullable=True)
     timestamp_seconds = Column(Integer, nullable=False, default=0)
     end_timestamp_seconds = Column(Integer, nullable=True)
     source_type = Column(String(32), nullable=False, default="auto_curated")  # auto_curated | auto_transcript | auto_ai | user_custom
